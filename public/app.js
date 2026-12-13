@@ -1,5 +1,6 @@
 import { loadMatch as fetchMatch, loadLiveState, clockOffset } from './profixio.js';
 import { connectMatch } from './realtime.js';
+import { favorites, favButton } from './matchstats.js';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -363,7 +364,7 @@ function renderTeam(panel, team, c, facts) {
 
   panel.innerHTML = `
     <h2 class="flex items-center justify-between px-3 pt-2 pb-1 md:px-4 md:pt-3 md:pb-2">
-      <span class="truncate text-lg font-bold md:text-xl ${c.text}">${esc(team.name)}</span>
+      <span class="flex min-w-0 items-center gap-1"><span class="truncate text-lg font-bold md:text-xl ${c.text}">${esc(team.name)}</span>${team.id && team.league ? favButton(favTeam(team), 'size-9') : ''}</span>
       <span class="shrink-0 text-xs text-slate-500 md:text-sm">${activated
         ? `${team.players.filter((p) => activated.has(p.number)).length}/${team.players.length} aktiverade`
         : `${team.players.length} spelare`}</span>
@@ -534,6 +535,16 @@ function showTeam(i, enterFrom = i > state.activeTeam ? 'right' : 'left') {
 }
 
 for (const btn of els.names) btn.addEventListener('click', () => showTeam(Number(btn.dataset.team)));
+
+// ☆ next to a team's name adds it to (or removes it from) Mina lag.
+const favTeam = (t) => ({ league: t.league, team: t.id, name: t.name, logo: t.logo, competition: null });
+els.teams.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-fav]');
+  const team = b && state.data?.teams?.find((t) => `${t.league}/${t.id}` === b.dataset.fav);
+  if (!team) return;
+  favorites.toggle(favTeam(team));
+  b.outerHTML = favButton(favTeam(team), 'size-9');
+});
 
 els.clockToggle.addEventListener('click', () => {
   state.clockPerHalf = !state.clockPerHalf;

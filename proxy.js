@@ -13,6 +13,8 @@ const ALLOWED = [
   ['GET', /^lx\/match\/\d+$/],
   ['GET', /^lx\/competition\/leagueid\d+\/teams\/\d+$/],
   ['GET', /^api\/matches\/live-state$/],
+  ['GET', /^lx\/clubs\/\d+\/player\/\d+$/], // player profile (which teams a player is in)
+  ['GET', /^lx\/clubs\/\d+$/], // club page (?t=teams: last season's teams)
   ['GET', /^api\/time$/],
   ['GET', /^api\/emp\/\d+\/\d+$/], // signed live snapshot (lineup with activated players), from the match page
   ['POST', /^livewire\/update$/],

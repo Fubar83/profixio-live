@@ -68,6 +68,8 @@ function parseTeams(doc) {
     const teamLink = card?.querySelector('a[href*="/teams/"]');
     const name = clean(teamLink?.textContent);
     const id = Number(teamLink?.getAttribute('href').match(/\/teams\/(\d+)/)?.[1]) || null;
+    const league = teamLink?.getAttribute('href').match(/leagueid(\d+)\//)?.[1] ?? null;
+    const logo = card?.querySelector('img[src*="/logos/"]')?.getAttribute('src') ?? null;
     const key = id ?? name;
     if (!name || teams.has(key)) continue; // the lineup is rendered twice (mobile/desktop)
 
@@ -80,15 +82,18 @@ function parseTeams(doc) {
       const nameSpans = kids(spans[2], 'span');
       const personName = clean(nameSpans[0]?.textContent);
       if (!personName) continue;
+      // Players of clubs with public profiles link to them: .../lx/clubs/<club>/player/<id>
+      const profile = row?.getAttribute('href')?.match(/\/clubs\/(\d+)\/player\/(\d+)/);
       const entry = {
         number,
+        profile: profile ? { club: profile[1], id: profile[2] } : null,
         name: personName,
         tags: nameSpans.slice(1).map((s) => clean(s.textContent)).filter(Boolean),
         stats: spans.slice(3).map((s) => clean(s.textContent)),
       };
       (/^\d+$/.test(number) ? players : staff).push(entry);
     }
-    teams.set(key, { id, name, columns, players, staff });
+    teams.set(key, { id, league, logo, name, columns, players, staff });
   }
   return [...teams.values()];
 }
@@ -174,6 +179,20 @@ export async function loadMatch(id) {
   };
 }
 
+// One finished match for statistics: both lineups and all events, from the match's default page
+// (which, unlike ?tab=lineups, also seeds the events of a finished match). One request.
+export async function loadMatchReport(id) {
+  const html = await (await get(`lx/match/${id}`)).text();
+  const seed = embeddedJson(html, String.raw`matchLive\(`) || {};
+  return {
+    id,
+    teams: parseTeams(parseHtml(html)),
+    events: seed.events ?? [],
+    homeWebid: seed.homeWebid ?? null,
+    awayWebid: seed.awayWebid ?? null,
+  };
+}
+
 // Light (~1 KB) score/clock/sequence for one match: { sequence, homegoals, awaygoals, gamestate, setup, … }
 export async function loadLiveState(id) {
   return (await loadLiveStates([id]))[id] ?? null;
@@ -187,7 +206,9 @@ function parseSchedule(root) {
   const matches = [];
   let date = null;
   for (const li of root.querySelectorAll('li[wire\\:key^="listkamp_"]')) {
-    const heading = li.querySelector('.text-xl.font-bold');
+    // The day heading ("Lördag 26 sep 2026") is a bold div; recognise it by its text rather than
+    // exact classes, which Profixio tweaks (it was .text-xl, now .text-lg.md:text-xl).
+    const heading = [...li.querySelectorAll('.font-bold')].find((el) => isoDate(clean(el.textContent)));
     if (heading) date = clean(heading.textContent);
 
     const links = li.querySelectorAll('a[href*="/teams/"]');
@@ -268,9 +289,71 @@ export async function loadTeam(league, teamId) {
     name,
     logo: own?.logo ?? null,
     competition: clean(doc.querySelector(`a[href$="/competition/leagueid${league}"]`)?.textContent) || null,
+    season: clean(doc.querySelector('[data-flux-breadcrumbs-item]:not(:has(a))')?.textContent).match(/\d{4}[-/]\d{2}/)?.[0]
+      ?? html.match(/Säsong (\d{4}[-/]\d{2})/)?.[1] ?? null, // breadcrumb "Säsong 2026-27"
+    club: own?.logo?.match(/\/gklubb\/(\d+)/)?.[1] ?? null, // the club logo's URL carries the club id
     url: `https://www.profixio.com/app/${path}?t=schedule`,
     matches,
   };
+}
+
+// A player's profile page. It only lists their 3 latest played matches, but its matches (played and
+// upcoming) tell which teams the player is in: per match, one side is the player's team, so the
+// fewest teams that cover every match (greedily, most frequent first) are theirs.
+export async function loadPlayer(club, id) {
+  const html = await (await get(`lx/clubs/${club}/player/${id}`)).text();
+  const doc = parseHtml(html);
+  const [name, clubName] = (snapshot(doc, 'lx.header-info')?.data?.title || clean(doc.title).replace(/\s*-\s*Profixio$/, ''))
+    .split(' - ').map(clean);
+
+  const teams = new Map(); // "league/team" -> { league, team, name, logo, matches: Set }
+  const matches = [];
+  for (const card of doc.querySelectorAll('[wire\\:key^="mc_mini_"]')) {
+    const links = card.querySelectorAll('a[href*="/teams/"]');
+    const logos = card.querySelectorAll('img[src*="/logos/"]');
+    const sides = [...links].slice(0, 2).map((a, i) => {
+      const m = a.getAttribute('href').match(/leagueid(\d+)\/teams\/(\d+)/);
+      return m && { league: m[1], team: Number(m[2]), name: clean(a.textContent), logo: logos[i]?.getAttribute('src') ?? null };
+    }).filter(Boolean);
+    if (sides.length !== 2) continue;
+    const matchId = card.getAttribute('wire:key').slice('mc_mini_'.length);
+    matches.push({ id: matchId, keys: sides.map((t) => `${t.league}/${t.team}`) });
+    for (const t of sides) {
+      const key = `${t.league}/${t.team}`;
+      if (!teams.has(key)) teams.set(key, { ...t, matches: new Set() });
+      teams.get(key).matches.add(matchId);
+    }
+  }
+  const own = [];
+  let left = new Set(matches.map((m) => m.id));
+  while (left.size) {
+    const best = [...teams.values()].map((t) => ({ t, n: [...t.matches].filter((x) => left.has(x)).length }))
+      .sort((a, b) => b.n - a.n)[0];
+    if (!best?.n) break;
+    own.push(best.t);
+    left = new Set([...left].filter((x) => !best.t.matches.has(x)));
+  }
+  return {
+    name: name || null,
+    club: clubName || null,
+    teams: own.map(({ matches: _, ...t }) => t),
+    url: `https://www.profixio.com/app/lx/clubs/${club}/player/${id}`,
+  };
+}
+
+// A club's teams as its page lists them: [{ league, team, name, competition, level, matches }].
+// Profixio lists the previous season's teams there (the current season's aren't on it), which is
+// what makes last season's team findable.
+export async function loadClubTeams(club) {
+  const doc = parseHtml(await (await get(`lx/clubs/${club}?t=teams`)).text());
+  const teams = [];
+  for (const tr of doc.querySelectorAll('tr')) {
+    const m = tr.querySelector('a[href*="/teams/"]')?.getAttribute('href').match(/leagueid(\d+)\/teams\/(\d+)/);
+    if (!m) continue;
+    const cells = [...tr.querySelectorAll('td')].map((td) => clean(td.textContent));
+    teams.push({ league: m[1], team: Number(m[2]), name: cells[0], competition: cells[1] || null, level: cells[2] || null, matches: Number(cells[3]) || 0 });
+  }
+  return teams;
 }
 
 // Profixio server clock minus the device clock, in seconds (the match clock is computed from

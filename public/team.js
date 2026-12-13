@@ -1,4 +1,5 @@
 import { loadTeam, loadLiveStates, ProfixioError } from './profixio.js';
+import { outcome, OUTCOME_STYLE } from './matchstats.js';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -7,8 +8,16 @@ const els = {
   recent: $('recent'), cancel: $('cancel-search'),
   teamHead: $('team-head'), logo: $('team-logo'), name: $('team-name'), competition: $('team-competition'), star: $('star-team'),
   filters: $('filters'), back: $('back-to-favorites'), link: $('profixio-link'),
-  message: $('message'), schedule: $('schedule'),
+  message: $('message'), schedule: $('schedule'), statsLink: $('stats-link'), statsTeam: $('stats-team'),
 };
+
+// Link to the player statistics of the team being shown (null hides it).
+function setStatsLink(team) {
+  els.statsLink.hidden = !team;
+  if (!team) return;
+  els.statsLink.href = `stats.html?team=${encodeURIComponent(team.team)}&league=${encodeURIComponent(team.league)}`;
+  els.statsTeam.textContent = team.name ? ` · ${team.name}` : '';
+}
 
 const DEFAULT_LEAGUE = '28119';
 const MAX_RECENT = 8;
@@ -214,6 +223,7 @@ async function showFavorites() {
 
   const selected = favs.list().filter((f) => favs.selected().has(favKey(f)));
   state.teamIds = new Set(selected.map((f) => Number(f.team)));
+  setStatsLink(selected[0] ?? null);
   if (!selected.length) {
     startLoading('');
     return;
@@ -245,6 +255,7 @@ async function showTeam(league, team) {
   setUrl({ team, league });
   showSearch(false);
   els.teamHead.hidden = true;
+  setStatsLink(null);
 
   const loadId = startLoading('Hämtar matcher…');
   try {
@@ -255,6 +266,7 @@ async function showTeam(league, team) {
     state.teamIds = new Set([d.teamId]);
     remember(d);
     renderTeamHead();
+    setStatsLink({ league: d.league, team: d.teamId, name: d.name });
     setMessage(d.matches.length ? '' : 'Laget har inga matcher.');
     render();
     pollLive();
@@ -276,8 +288,10 @@ function renderTeamHead() {
   els.link.href = d.url;
   document.title = `${d.name || 'Lag'} – matcher`;
   const starred = favs.has(d.league, d.teamId);
-  els.star.textContent = starred ? '★ I Mina lag' : '☆ Lägg till';
+  els.star.textContent = starred ? '★' : '☆';
+  els.star.title = starred ? 'Ta bort från Mina lag' : 'Lägg till i Mina lag';
   els.star.classList.toggle('text-away', starred);
+  els.star.classList.toggle('text-slate-500', !starred);
   els.star.setAttribute('aria-pressed', String(starred));
 }
 
@@ -326,21 +340,24 @@ function renderMatch(m, isNext) {
   // HEMMA/BORTA only makes sense when exactly one of "our" teams plays.
   const side = ours(m.home) && !ours(m.away) ? 'home' : ours(m.away) && !ours(m.home) ? 'away' : null;
   const hasScore = m.homeGoals != null && m.awayGoals != null;
+  const result = side && outcome(m, side === 'home' ? m.home.id : m.away.id);
+  const style = result ? OUTCOME_STYLE[result] : null;
   // One line per team (logo, name, goals) so long names fit on a phone.
   const line = (t, goals) => `
     <span class="flex items-center gap-2.5">
       ${logoImg(t.logo, 'size-7')}
       <span class="min-w-0 flex-1 truncate ${ours(t) ? 'font-extrabold text-slate-50' : 'font-medium text-slate-300'}">${esc(t.name)}</span>
-      ${hasScore ? `<span class="w-8 shrink-0 text-right text-xl font-black tabular-nums ${m.live ? 'text-red-300' : ''}">${esc(goals)}</span>` : ''}
+      ${hasScore ? `<span class="w-8 shrink-0 text-right text-xl font-black tabular-nums ${m.live ? 'text-red-300' : ours(t) && style ? style.score : ''}">${esc(goals)}</span>` : ''}
     </span>`;
   const badges = [
+    style ? style.badge : '',
     m.live ? `<span class="flex items-center gap-1.5 rounded-full bg-red-500 px-2.5 py-0.5 text-xs font-black text-slate-950"><span class="size-2 animate-pulse rounded-full bg-slate-950"></span>LIVE${m.period ? ` · ${m.period}:a halvlek` : ''}</span>` : '',
     !m.live && isNext ? '<span class="rounded-full bg-away px-2.5 py-0.5 text-xs font-black text-slate-950">NÄSTA</span>' : '',
     side ? `<span class="rounded-full px-2 py-0.5 text-xs font-bold ${side === 'home' ? 'bg-home/15 text-home' : 'bg-slate-800 text-slate-400'}">${side === 'home' ? 'HEMMA' : 'BORTA'}</span>` : '',
   ].join('');
   // In the merged list the teams can be in different competitions, so say which.
   const meta = [state.view === 'favorites' && state.teamIds.size > 1 ? m.competition : null, m.round, m.venue].filter(Boolean).join(' · ');
-  const ring = m.live ? 'ring-2 ring-red-500' : isNext ? 'ring-2 ring-away' : 'ring-1 ring-slate-800';
+  const ring = m.live ? 'ring-2 ring-red-500' : isNext ? 'ring-2 ring-away' : style?.ring || 'ring-1 ring-slate-800';
 
   return `<a class="mb-3 flex items-center gap-3 rounded-2xl bg-slate-900 p-3 transition hover:bg-slate-800 active:scale-[0.99] sm:gap-4 sm:p-4 ${ring}" href="index.html?match=${m.id}">
     <span class="w-14 shrink-0 self-start pt-0.5 text-xl font-bold tabular-nums sm:w-16 sm:text-2xl">${esc(m.time || '')}</span>

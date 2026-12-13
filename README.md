@@ -71,7 +71,43 @@ Other scripts:
   **Alla**, with club logos, a HEMMA/BORTA tag when one of your teams plays, and the competition when
   several teams are selected.
 - Today's and tomorrow's matches are labelled "Idag" / "Imorgon", and the next match is highlighted.
+- Played matches show **VINST** / **OAVGJORT** / **FÖRLUST** for your team. Wins stand out (green frame,
+  tint and score); losses stay low-key. Same in the player view.
 - Today's matches get live score updates every 30 s (until they're finished). Tap a match to open it.
+- Every match is listed under its date ("Idag" / "Imorgon" for today and tomorrow, with the date).
+- **Spelarstatistik** opens the statistics page for the team being shown.
+
+**Statistik** (`stats.html?team=<id>&league=<id>`): player statistics over the team's played matches.
+- Per player: matches (M, in the lineup), goals, goals per match, 7-m goals, 2-minute suspensions
+  (a 2×2 counts as two), yellow and red cards. Goals come from the lineup; the rest from the match events.
+- Sort by tapping a column header; tapping it again flips the order. The choice is remembered.
+- One request per played match (4 at a time). Each match's summary is cached in localStorage from the
+  day after it was played (protocols are often corrected right after the match), so revisits only fetch
+  new matches.
+- A player is the same across matches by Profixio profile id, else by name, else by shirt number +
+  first name (names are sometimes spelled differently between matches).
+- Tap a player's name to open the player view.
+- Players can wear several numbers (e.g. the goalkeeper's shirt): # is the most worn one, the others are
+  listed after the name ("även #1"). A player listed twice in one match counts once, with both numbers.
+- **Last season:** links to the club's teams one age group younger last season (P11 2025-26 for this
+  season's P12), from the club page `lx/clubs/<club>?t=teams`, which lists the previous season's teams.
+  The club id comes from the team's logo URL. Older seasons aren't reachable that way. Younger age
+  groups often have no results or lineups in Profixio, and the page says so.
+- ☆ next to the team name adds it to Mina lag.
+
+**Spelare** (`player.html?name=…&team=…&league=…[&club=…&pid=…]`): the matches a player has played.
+- For players with a Profixio profile (`lx/clubs/<club>/player/<id>`), all their teams are included,
+  e.g. their own age group and the one above. Profixio's profile page lists the player's teams' matches
+  (only the 3 latest played), so it is used to find the teams. Each team's played matches are then
+  checked: a match counts when the player is in its lineup.
+- Without a profile, only the team the link came from.
+- A card per team with matches, goals, 7-m, 2 min and cards (plus "Alla lag"); tap one to show only
+  that team's matches. Each match shows the shirt number worn and the player's goals/suspensions, and
+  opens the match page. Shirt numbers are listed per team, with how many matches each was worn.
+- ☆ on a team card adds the team to Mina lag.
+
+**Mina lag everywhere:** a ☆/★ next to a team's name on the team page (searched team), the match page
+(both teams), the statistics page and the player view adds the team to (or removes it from) Mina lag.
 
 **Match** (`index.html?match=<id>`): rosters for both teams. Mobile-first:
 - On a phone one team is shown at a time. A short swipe (about 30 px) in either direction swaps to
