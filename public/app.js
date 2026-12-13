@@ -1,6 +1,7 @@
 import { loadMatch as fetchMatch, loadLiveState, clockOffset } from './profixio.js';
 import { connectMatch } from './realtime.js';
-import { favorites, favButton } from './matchstats.js';
+import { esc } from './common.js';
+import { favorites, favButton } from './mina-lag.js';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -12,6 +13,7 @@ const els = {
   message: $('message'), teams: $('teams'),
 };
 
+// Plain strings in localStorage (the match page's own settings).
 const store = {
   get(key, fallback) { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } },
   set(key, value) { try { localStorage.setItem(key, value); } catch { /* storage unavailable */ } },
@@ -62,7 +64,6 @@ const SHORT_LABELS = { 'Bestr.': 'Utv.' };
 
 // ---------- helpers ----------
 
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const byName = (a, b) => a.name.localeCompare(b.name, 'sv');
 const isFinished = () => !!state.data?.gamestate?.finished;
 // Profixio marks a match that hasn't kicked off as "scheduled" (and has no game state yet).
@@ -364,7 +365,7 @@ function renderTeam(panel, team, c, facts) {
 
   panel.innerHTML = `
     <h2 class="flex items-center justify-between px-3 pt-2 pb-1 md:px-4 md:pt-3 md:pb-2">
-      <span class="flex min-w-0 items-center gap-1"><span class="truncate text-lg font-bold md:text-xl ${c.text}">${esc(team.name)}</span>${team.id && team.league ? favButton(favTeam(team), 'size-9') : ''}</span>
+      <span class="flex min-w-0 items-center gap-1" data-team-links="${esc(`${team.league}/${team.id}`)}" data-color="${esc(c.text)}">${teamLinks(team, c.text)}</span>
       <span class="shrink-0 text-xs text-slate-500 md:text-sm">${activated
         ? `${team.players.filter((p) => activated.has(p.number)).length}/${team.players.length} aktiverade`
         : `${team.players.length} spelare`}</span>
@@ -536,14 +537,28 @@ function showTeam(i, enterFrom = i > state.activeTeam ? 'right' : 'left') {
 
 for (const btn of els.names) btn.addEventListener('click', () => showTeam(Number(btn.dataset.team)));
 
+// A team's name links to its matches; next to it ☆ for Mina lag and, for Mina lag teams (the only
+// ones with statistics), the statistics.
+function teamLinks(team, color) {
+  const name = `<span class="truncate text-lg font-bold md:text-xl ${color}">${esc(team.name)}</span>`;
+  if (!team.id || !team.league) return name;
+  const q = `team=${team.id}&league=${team.league}`;
+  return `<a href="team.html?${q}" class="min-w-0 truncate underline decoration-slate-600 underline-offset-4 hover:decoration-current" title="Lagets matcher">${name}</a>
+    ${favorites.has(team.league, team.id) ? `<a href="stats.html?${q}" class="flex size-9 shrink-0 items-center justify-center rounded-xl text-slate-400 transition hover:bg-slate-800 hover:text-slate-100" title="Lagets statistik" aria-label="Statistik för ${esc(team.name)}">
+      <svg class="size-5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M4 20V10m6 10V4m6 16v-7m4 7H2"/></svg></a>` : ''}
+    ${favButton(favTeam(team), 'size-9')}`;
+}
+
 // ☆ next to a team's name adds it to (or removes it from) Mina lag.
-const favTeam = (t) => ({ league: t.league, team: t.id, name: t.name, logo: t.logo, competition: null });
+// (The competition is filled in once the team's schedule has been loaded on another page.)
+const favTeam = (t) => ({ league: t.league, team: t.id, name: t.name, logo: t.logo });
 els.teams.addEventListener('click', (e) => {
   const b = e.target.closest('[data-fav]');
   const team = b && state.data?.teams?.find((t) => `${t.league}/${t.id}` === b.dataset.fav);
   if (!team) return;
   favorites.toggle(favTeam(team));
-  b.outerHTML = favButton(favTeam(team), 'size-9');
+  const links = b.closest('[data-team-links]');
+  links.innerHTML = teamLinks(team, links.dataset.color);
 });
 
 els.clockToggle.addEventListener('click', () => {

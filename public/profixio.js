@@ -289,9 +289,6 @@ export async function loadTeam(league, teamId) {
     name,
     logo: own?.logo ?? null,
     competition: clean(doc.querySelector(`a[href$="/competition/leagueid${league}"]`)?.textContent) || null,
-    season: clean(doc.querySelector('[data-flux-breadcrumbs-item]:not(:has(a))')?.textContent).match(/\d{4}[-/]\d{2}/)?.[0]
-      ?? html.match(/Säsong (\d{4}[-/]\d{2})/)?.[1] ?? null, // breadcrumb "Säsong 2026-27"
-    club: own?.logo?.match(/\/gklubb\/(\d+)/)?.[1] ?? null, // the club logo's URL carries the club id
     url: `https://www.profixio.com/app/${path}?t=schedule`,
     matches,
   };
@@ -339,21 +336,6 @@ export async function loadPlayer(club, id) {
     teams: own.map(({ matches: _, ...t }) => t),
     url: `https://www.profixio.com/app/lx/clubs/${club}/player/${id}`,
   };
-}
-
-// A club's teams as its page lists them: [{ league, team, name, competition, level, matches }].
-// Profixio lists the previous season's teams there (the current season's aren't on it), which is
-// what makes last season's team findable.
-export async function loadClubTeams(club) {
-  const doc = parseHtml(await (await get(`lx/clubs/${club}?t=teams`)).text());
-  const teams = [];
-  for (const tr of doc.querySelectorAll('tr')) {
-    const m = tr.querySelector('a[href*="/teams/"]')?.getAttribute('href').match(/leagueid(\d+)\/teams\/(\d+)/);
-    if (!m) continue;
-    const cells = [...tr.querySelectorAll('td')].map((td) => clean(td.textContent));
-    teams.push({ league: m[1], team: Number(m[2]), name: cells[0], competition: cells[1] || null, level: cells[2] || null, matches: Number(cells[3]) || 0 });
-  }
-  return teams;
 }
 
 // Profixio server clock minus the device clock, in seconds (the match clock is computed from

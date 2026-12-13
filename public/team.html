@@ -13,7 +13,7 @@
 <body class="min-h-dvh pt-[env(safe-area-inset-top)] pb-[calc(3.25rem+env(safe-area-inset-bottom))]">
 
   <div class="mx-auto max-w-3xl px-4">
-    <!-- Favourite teams (stored on this device). Tap a team to include/exclude it in the list below. -->
+    <!-- Mina lag (saved on this device). Tap a team to list its matches. -->
     <section id="favorites-section" class="pt-5">
       <div class="flex items-center justify-between gap-3">
         <h1 class="text-xl font-black sm:text-2xl">Mina lag</h1>
@@ -49,7 +49,7 @@
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-1">
             <h2 id="team-name" class="line-clamp-2 min-w-0 text-xl leading-tight font-black sm:text-2xl"></h2>
-            <button id="star-team" type="button" class="flex size-9 shrink-0 items-center justify-center rounded-xl text-xl transition hover:bg-slate-800 active:scale-95"></button>
+            <div id="fav"></div>
           </div>
           <div id="team-competition" class="truncate text-sm text-slate-400"></div>
           <a id="profixio-link" class="text-xs text-slate-500 underline-offset-4 hover:underline" target="_blank" rel="noopener">Öppna i Profixio ↗</a>

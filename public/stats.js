@@ -1,14 +1,17 @@
-import { loadTeam, loadClubTeams, ProfixioError } from './profixio.js';
-import { store, esc, norm, looseKey, numberCounts, logoImg, matchPlayers, eachLimited, playedMatches, playerHref, favorites, favButton } from './matchstats.js';
+import { ProfixioError } from './profixio.js';
+import { store, esc, today, logoImg, setMessage, playedMatches } from './common.js';
+import { favorites, favButton } from './mina-lag.js';
+import { teamData, onRefresh, refreshing } from './data.js';
+import { norm, looseKey, numberCounts, matchPlayers, eachLimited, playerHref } from './matchstats.js';
 
-// Player statistics for one team over its played matches: stats.html?team=<id>&league=<id>.
-// Each finished match's lineup + events is fetched once and its per-player summary is cached on the
-// device (a finished match doesn't change), so revisits only fetch newly played matches.
+// Player statistics for one Mina lag team over its played matches: stats.html?team=<id>&league=<id>.
+// Each match's lineup and events take one request, so other teams get an offer to add them instead.
+// Settled matches are kept on the device, so revisits only fetch newly played ones.
 
 const $ = (id) => document.getElementById(id);
 const els = {
-  back: $('back'), fav: $('fav'), seasons: $('seasons'), logo: $('team-logo'), name: $('team-name'), competition: $('team-competition'),
-  summary: $('summary'), message: $('message'), table: $('table'), navStats: $('nav-stats'),
+  back: $('back'), fav: $('fav'), logo: $('team-logo'), name: $('team-name'), competition: $('team-competition'),
+  summary: $('summary'), table: $('table'), navStats: $('nav-stats'),
 };
 
 const CONCURRENCY = 4;
@@ -32,14 +35,9 @@ const state = {
   total: 0,
   failed: 0,
   noLineup: 0,
+  locked: false, // not in Mina lag: no statistics fetched
   sort: store.get('statsSort', { key: 'goals', dir: 'desc' }),
 };
-
-function setMessage(text, error = false) {
-  els.message.textContent = text;
-  els.message.classList.toggle('text-red-400', error);
-  els.message.classList.toggle('text-slate-400', !error);
-}
 
 // ---------- totals ----------
 
@@ -95,10 +93,22 @@ function setSort(key) {
 const arrow = (key) => (state.sort.key === key ? (state.sort.dir === 'asc' ? ' ▲' : ' ▼') : '');
 
 function render() {
+  if (state.locked) {
+    // Not in Mina lag: one clear way in, instead of an instruction to find the small ☆.
+    els.summary.innerHTML = '';
+    els.table.innerHTML = `
+      <div class="mt-6 rounded-2xl bg-slate-900 p-5 text-center ring-1 ring-slate-800">
+        <p class="text-lg text-slate-300">Statistik visas för lagen i Mina lag.</p>
+        <p class="mt-1 text-sm text-slate-500">Den hämtas match för match, så den finns bara för lagen du följer.</p>
+        <button type="button" data-add class="btn-primary mt-4">☆ Lägg till i Mina lag</button>
+      </div>`;
+    return;
+  }
   const loading = state.done < state.total;
   const parts = [];
   if (state.total) parts.push(loading ? `Hämtar matcher… ${state.done}/${state.total}` : `${state.total} spelade matcher`);
   if (state.noLineup) parts.push(`${state.noLineup} utan laguppställning`);
+  if (refreshing()) parts.push('uppdaterar…');
   if (state.failed) parts.push(`<span class="text-red-400">${state.failed} kunde inte hämtas</span>`);
   els.summary.innerHTML = parts.join(' · ');
 
@@ -145,6 +155,7 @@ function render() {
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-sort]');
   if (b) setSort(b.dataset.sort);
+  if (e.target.closest('[data-add]')) toggleFav();
 });
 
 // ---------- Mina lag ----------
@@ -153,40 +164,18 @@ const favTeam = () => ({ league: state.teamRef.league, team: state.teamRef.team,
 function renderFav() {
   els.fav.innerHTML = favButton(favTeam(), 'size-9');
 }
-els.fav.addEventListener('click', (e) => {
-  if (!e.target.closest('[data-fav]')) return;
+// Statistics are for Mina lag teams: adding the team loads them, removing it clears them.
+function toggleFav() {
   favorites.toggle(favTeam());
   renderFav();
-});
-
-// ---------- last season ----------
-
-// "Pojkar - P12 Syd" / "P11 Syd (Pojkar)" -> { kind: 'P', age: 12 }
-const ageGroup = (s) => {
-  const m = String(s ?? '').match(/\b([PF])(\d{1,2})\b/);
-  return m && { kind: m[1], age: Number(m[2]) };
-};
-
-// The club's teams one age group younger, from the club page (which lists last season's teams).
-// Shown only when they really are from an earlier season than this team.
-async function showLastSeason(team) {
-  const group = ageGroup(team.competition);
-  if (!team.club || !group) return;
-  try {
-    const candidates = (await loadClubTeams(team.club)).filter((t) => {
-      const g = ageGroup(t.competition);
-      return g && g.kind === group.kind && g.age === group.age - 1;
-    });
-    if (!candidates.length) return;
-    const probe = await loadTeam(candidates[0].league, candidates[0].team);
-    if (!probe.season || !team.season || probe.season >= team.season) return;
-    els.seasons.innerHTML = `<span class="text-slate-400">Säsong ${esc(probe.season)}:</span>` + candidates.map((t) => `
-      <a href="stats.html?team=${t.team}&league=${t.league}" class="flex h-9 items-center gap-1 rounded-full bg-slate-900 px-3 font-semibold ring-1 ring-slate-700 transition hover:ring-home">
-        ${esc(t.name)} <span class="font-normal text-slate-400">${esc(t.level || t.competition || '')}</span> ›</a>`).join('');
-  } catch { /* nice to have */ }
+  run(state.teamRef.league, state.teamRef.team);
 }
+els.fav.addEventListener('click', (e) => { if (e.target.closest('[data-fav]')) toggleFav(); });
 
 // ---------- loading ----------
+
+// Drawn from the device cache first (completed matches), then again if Profixio has something new.
+let runId = 0;
 
 async function start() {
   const params = new URL(location.href).searchParams;
@@ -197,40 +186,56 @@ async function start() {
     return;
   }
   els.navStats.href = location.href;
-  const isFav = store.get('favoriteTeams', []).some((f) => f.league === league && Number(f.team) === teamId);
-  els.back.href = isFav ? 'team.html' : `team.html?team=${teamId}&league=${league}`;
+  els.back.href = favorites.has(league, teamId) ? 'team.html' : `team.html?team=${teamId}&league=${league}`;
+  state.teamRef = { league, team: teamId };
+  onRefresh(({ changed }) => (changed || !state.total ? run(league, teamId) : render()));
+  await run(league, teamId);
+}
 
-  setMessage('Hämtar lagets matcher…');
+async function run(league, teamId) {
+  const id = ++runId;
+  if (!state.team) setMessage('Hämtar lagets matcher…');
   let team;
   try {
-    team = await loadTeam(league, teamId);
+    team = await teamData(league, teamId);
   } catch (err) {
     setMessage(err instanceof ProfixioError && err.status === 404 ? 'Hittade inte laget.' : `Kunde inte hämta laget: ${err.message}`, true);
     return;
   }
+  if (id !== runId) return;
   state.team = team;
-  state.teamRef = { league, team: teamId };
   els.name.textContent = team.name || `Lag ${teamId}`;
-  els.competition.textContent = [team.competition, team.season && `säsong ${team.season}`].filter(Boolean).join(' · ');
+  els.competition.textContent = team.competition || '';
   renderFav();
-  showLastSeason(team);
   els.logo.innerHTML = logoImg(team.logo, 'size-12 sm:size-14');
   document.title = `${team.name || 'Lag'} – statistik`;
 
+  state.locked = !favorites.has(league, teamId);
+  if (state.locked) {
+    Object.assign(state, { players: [], total: 0, done: 0, failed: 0, noLineup: 0 });
+    setMessage('');
+    return render();
+  }
+
   const played = playedMatches(team);
-  state.total = played.length;
+  Object.assign(state, { total: played.length, done: 0, failed: 0, noLineup: 0 });
   if (!played.length) {
+    state.players = [];
+    render();
+    if (refreshing()) return setMessage('Hämtar lagets matcher…'); // the cache may just be empty yet
     // Younger age groups' series often have neither results nor lineups registered in Profixio.
-    const past = team.matches.some((m) => m.isoDate && m.isoDate < new Date().toISOString().slice(0, 10));
+    const past = team.matches.some((m) => m.isoDate && m.isoDate < today());
     setMessage(past ? 'Profixio har inga resultat eller laguppställningar för den här serien (vanligt i yngre åldrar).' : 'Laget har inte spelat några matcher än.');
     return;
   }
   setMessage('');
   render();
 
-  // Fetch a few at a time; totals are rebuilt in match order so each player's latest name wins.
+  // A few at a time (stored ones are instant); totals are rebuilt in match order so each player's
+  // latest name wins.
   const results = new Array(played.length);
   await eachLimited(played, CONCURRENCY, (m) => matchPlayers(m, teamId), (i, r) => {
+    if (id !== runId) return;
     if (r instanceof Error) state.failed++;
     else if (!r?.length) state.noLineup++;
     results[i] = r instanceof Error ? null : r;
@@ -240,7 +245,7 @@ async function start() {
     state.players = totals.list;
     render();
   });
-  if (!state.players.length) setMessage('Inga laguppställningar registrerade i lagets matcher.');
+  if (id === runId && !state.players.length && state.done === state.total) setMessage('Inga laguppställningar registrerade i lagets matcher.');
 }
 
 start();

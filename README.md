@@ -10,6 +10,10 @@ The main use: a coach tells you a name, you type a few letters and see the numbe
 
 - `public/` is a static front-end. It uses plain HTML/JS and Tailwind CSS, and reads Profixio's pages
   in the browser (`public/profixio.js`).
+  - One script per page: `app.js` (match), `team.js` (Mina lag), `stats.js`, `player.js`.
+  - Shared: `common.js` (helpers, match results), `mina-lag.js` (saved teams, ☆, what may stay on the
+    device), `data.js` (team schedules and player profiles, device cache), `matchstats.js` (players
+    per match), `realtime.js` (Profixio's live websocket).
 - Profixio doesn't allow cross-site requests (no CORS headers), so the page talks to Profixio through
   a small same-origin relay at `/proxy/*` (`proxy.js`). The relay only allows the handful of Profixio
   paths the app needs.
@@ -68,14 +72,15 @@ Other scripts:
   (★ again removes it). Recent searches are listed in the search panel. `team.html?team=<id>&league=<id>`
   opens a team directly.
 - Matches are listed as **Kommande** (live, today's and future), **Spelade** (history, latest first) or
-  **Alla**, with club logos, a HEMMA/BORTA tag when one of your teams plays, and the competition when
-  several teams are selected.
+  **Alla**, with club logos and a HEMMA/BORTA tag.
 - Today's and tomorrow's matches are labelled "Idag" / "Imorgon", and the next match is highlighted.
 - Played matches show **VINST** / **OAVGJORT** / **FÖRLUST** for your team. Wins stand out (green frame,
   tint and score); losses stay low-key. Same in the player view.
 - Today's matches get live score updates every 30 s (until they're finished). Tap a match to open it.
 - Every match is listed under its date ("Idag" / "Imorgon" for today and tomorrow, with the date).
-- **Spelarstatistik** opens the statistics page for the team being shown.
+- **Spelarstatistik** opens the statistics page for the team being shown (Mina lag teams only).
+- A saved team's name, logo and competition are updated from Profixio when its matches load (a team
+  added from a match page gets its competition that way).
 
 **Statistik** (`stats.html?team=<id>&league=<id>`): player statistics over the team's played matches.
 - Per player: matches (M, in the lineup), goals, goals per match, 7-m goals, 2-minute suspensions
@@ -89,22 +94,35 @@ Other scripts:
 - Tap a player's name to open the player view.
 - Players can wear several numbers (e.g. the goalkeeper's shirt): # is the most worn one, the others are
   listed after the name ("även #1"). A player listed twice in one match counts once, with both numbers.
-- **Last season:** links to the club's teams one age group younger last season (P11 2025-26 for this
-  season's P12), from the club page `lx/clubs/<club>?t=teams`, which lists the previous season's teams.
-  The club id comes from the team's logo URL. Older seasons aren't reachable that way. Younger age
-  groups often have no results or lineups in Profixio, and the page says so.
-- ☆ next to the team name adds it to Mina lag.
+- For a team not in Mina lag the page offers **☆ Lägg till i Mina lag** instead of fetching anything.
 
 **Spelare** (`player.html?name=…&team=…&league=…[&club=…&pid=…]`): the matches a player has played.
-- For players with a Profixio profile (`lx/clubs/<club>/player/<id>`), all their teams are included,
-  e.g. their own age group and the one above. Profixio's profile page lists the player's teams' matches
+- For players with a Profixio profile (`lx/clubs/<club>/player/<id>`), their teams that are in Mina lag
+  are searched, e.g. their own age group and the one above; their other teams are listed with ☆.
+  Profixio's profile page lists the player's teams' matches
   (only the 3 latest played), so it is used to find the teams. Each team's played matches are then
   checked: a match counts when the player is in its lineup.
-- Without a profile, only the team the link came from.
+- Without a profile, all Mina lag teams are searched by name (teams where they aren't found are hidden).
 - A card per team with matches, goals, 7-m, 2 min and cards (plus "Alla lag"); tap one to show only
   that team's matches. Each match shows the shirt number worn and the player's goals/suspensions, and
   opens the match page. Shirt numbers are listed per team, with how many matches each was worn.
 - ☆ on a team card adds the team to Mina lag.
+
+**Mina lag only:** statistics (one request per played match) are only fetched for teams in Mina lag,
+and only their data is cached. Other teams' statistics page offers ☆ instead, and the player view only
+looks for a player's matches in Mina lag teams (their other teams are listed with ☆). Removing a team
+from Mina lag deletes its cached data; on each page load, cached data of teams not in Mina lag is removed.
+
+**Device cache** (`public/data.js`, `public/matchstats.js`, `public/mina-lag.js`, localStorage): only completed data is kept,
+anything live comes from Profixio.
+- Per team: its completed matches from before today. Statistik, Spelare and the Spelade tab draw from
+  it at once; the fresh schedule is fetched in the background and the page redraws if something new
+  came in (e.g. today's finished match). Kommande/Alla wait for Profixio, so live and upcoming matches
+  are never shown from the cache. A season whose last match is two weeks gone is kept whole and not
+  refetched for a week.
+- Per match: each team's player summary, from the day after the match.
+- Nothing else: other teams' schedules and player profiles are fetched once per page visit.
+- Today's matches, live scores and the match page are always fetched live.
 
 **Mina lag everywhere:** a ☆/★ next to a team's name on the team page (searched team), the match page
 (both teams), the statistics page and the player view adds the team to (or removes it from) Mina lag.
@@ -126,6 +144,8 @@ Other scripts:
 - Under each scorer's name: one icon per goal in match order. White dot = goal, green 7 = 7-m goal,
   red struck-through 7 = missed 7-m (only when Profixio registered the shooter; misses without a
   player are ignored).
+- Above each team's roster: the team's name links to its matches (`team.html`), the chart icon to its
+  statistics, and ☆ adds it to Mina lag.
 - The screen is kept awake while a match is open (Screen Wake Lock: Chrome/Android, iOS Safari 16.4+;
   needs HTTPS, which the deployed Worker has).
 - Rows flash green when a player's stats change.

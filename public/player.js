@@ -1,15 +1,17 @@
-import { loadTeam, loadPlayer } from './profixio.js';
-import { esc, norm, looseKey, numberCounts, favorites, favButton, outcome, OUTCOME_STYLE, logoImg, matchPlayers, eachLimited, playedMatches } from './matchstats.js';
+import { esc, today, dayOffset, byTime, logoImg, setMessage, outcome, OUTCOME_STYLE, playedMatches } from './common.js';
+import { favorites, favButton, teamKey } from './mina-lag.js';
+import { teamData, playerData, onRefresh, refreshing } from './data.js';
+import { norm, looseKey, numberCounts, matchPlayers, eachLimited } from './matchstats.js';
 
 // One player's matches: player.html?name=<name>&team=<id>&league=<id>[&club=<id>&pid=<id>].
-// With a Profixio profile (club + pid) all the player's teams are included (e.g. their own age group
-// and the one above); without, only the team the link came from. A match counts when the player is
-// in that match's lineup.
+// A match counts when the player is in its lineup. Only Mina lag teams' matches are searched:
+// with a Profixio profile (club + pid), those of the player's teams that are in Mina lag (their other
+// teams are listed with ☆); without one, every Mina lag team, by name.
 
 const $ = (id) => document.getElementById(id);
 const els = {
   back: $('back'), number: $('number'), name: $('player-name'), club: $('player-club'), link: $('profixio-link'),
-  teams: $('teams'), summary: $('summary'), message: $('message'), matches: $('matches'), navStats: $('nav-stats'),
+  teams: $('teams'), summary: $('summary'), matches: $('matches'), navStats: $('nav-stats'),
 };
 
 const CONCURRENCY = 4;
@@ -23,22 +25,14 @@ const ctx = {
 };
 
 const state = {
-  teams: [], // { key, league, team, name, logo, competition }
+  teams: [], // Mina lag teams searched: { key, league, team, name, logo, competition, byName }
+  others: [], // the player's other teams (profile), not in Mina lag: listed, nothing fetched
   rows: [], // played matches the player was in: { match, teamKey, stats }
   done: 0,
   total: 0,
   failed: 0,
   filter: null, // a team key, or null for all
 };
-
-const teamKey = (t) => `${t.league}/${t.team}`;
-const localIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-
-function setMessage(text, error = false) {
-  els.message.textContent = text;
-  els.message.classList.toggle('text-red-400', error);
-  els.message.classList.toggle('text-slate-400', !error);
-}
 
 const isPlayer = (p) => (ctx.pid && p.pid ? String(p.pid) === String(ctx.pid) : norm(p.name) === norm(ctx.name));
 
@@ -79,13 +73,14 @@ function render() {
     els.number.textContent = numberCounts(state.rows.map((r) => r.stats))[0]?.[0] ?? '';
     document.title = `${latest.name} – matcher`;
   }
+  els.number.hidden = !latest; // no matches found (yet): no number to show
 
   // Team cards (with totals); with more than one team, a card for all of them first.
-  // Teams only guessed from teammates' profiles are shown once the player turns up in them.
+  // Teams only searched by name are shown once the player turns up in them.
   const loading = state.done < state.total;
   const cards = state.teams
-    .map((t) => ({ key: t.key, title: t.name, sub: t.competition, logo: t.logo, guessed: t.guessed, rows: state.rows.filter((r) => r.teamKey === t.key) }))
-    .filter((c) => !c.guessed || c.rows.length);
+    .map((t) => ({ key: t.key, title: t.name, sub: t.competition, logo: t.logo, byName: t.byName, rows: state.rows.filter((r) => r.teamKey === t.key) }))
+    .filter((c) => !c.byName || c.rows.length);
   if (loading && state.filter && !cards.some((c) => c.key === state.filter)) state.filter = null;
   if (cards.length > 1) cards.unshift({ key: null, title: 'Alla lag', sub: `${cards.length} lag`, logo: null, rows: state.rows });
   const numbers = (rows) => numberCounts(rows.map((r) => r.stats)).map(([n, count]) => `#${n}${count < rows.length ? ` (${count})` : ''}`).join(' ');
@@ -108,8 +103,22 @@ function render() {
     }).join('')
     : '';
 
+  // The player's other teams: matches are only looked up in Mina lag teams, so these offer ☆.
+  els.teams.innerHTML += state.others.map((t) => `
+    <div class="flex items-center gap-1 rounded-2xl bg-slate-900/60 pr-1.5 ring-1 ring-slate-800 ring-dashed">
+      <div class="flex min-w-0 flex-1 items-center gap-3 p-3 opacity-70">
+        ${logoImg(t.logo, 'size-10')}
+        <span class="min-w-0 flex-1">
+          <span class="block truncate font-bold">${esc(t.name)}</span>
+          <span class="mt-1 block text-xs text-slate-400">Lägg till i Mina lag för att se matcherna</span>
+        </span>
+      </div>
+      ${favButton(t, 'size-11')}
+    </div>`).join('');
+
   const parts = [];
   if (state.done < state.total) parts.push(`Letar i lagens matcher… ${state.done}/${state.total}`);
+  if (refreshing()) parts.push('uppdaterar…');
   if (state.failed) parts.push(`<span class="text-red-400">${state.failed} matcher kunde inte hämtas</span>`);
   els.summary.innerHTML = parts.join(' · ');
 
@@ -120,13 +129,13 @@ function render() {
     return;
   }
   const multi = new Set(state.rows.map((r) => r.teamKey)).size > 1;
-  const yesterday = localIso(new Date(Date.now() - 86_400_000));
+  const yesterday = dayOffset(-1);
   let html = '';
   let lastDate = null;
   for (const r of shown) {
     const m = r.match;
     if (m.date !== lastDate) {
-      const label = m.isoDate === localIso(new Date()) ? 'Idag' : m.isoDate === yesterday ? 'Igår' : null;
+      const label = m.isoDate === today() ? 'Idag' : m.isoDate === yesterday ? 'Igår' : null;
       html += `<h2 class="mt-6 mb-2 text-sm font-bold tracking-wide text-slate-400 uppercase">${esc(label ?? m.date ?? '')}${label ? ` <span class="font-normal normal-case text-slate-500">${esc(m.date)}</span>` : ''}</h2>`;
       lastDate = m.date;
     }
@@ -160,9 +169,10 @@ function render() {
 els.teams.addEventListener('click', (e) => {
   const fav = e.target.closest('[data-fav]');
   if (fav) {
-    const t = state.teams.find((x) => x.key === fav.dataset.fav);
-    if (t) favorites.toggle(t);
-    return render();
+    const t = [...state.teams, ...state.others].find((x) => x.key === fav.dataset.fav);
+    if (!t) return;
+    favorites.toggle(t);
+    return run(); // the team's matches are searched (or dropped) according to Mina lag
   }
   const b = e.target.closest('[data-team]');
   if (!b) return;
@@ -171,31 +181,6 @@ els.teams.addEventListener('click', (e) => {
 });
 
 // ---------- loading ----------
-
-const teamCache = new Map();
-const teamOnce = (league, team) => {
-  const key = `${league}/${team}`;
-  if (!teamCache.has(key)) teamCache.set(key, loadTeam(league, team));
-  return teamCache.get(key);
-};
-
-// A player without a Profixio profile link can still play in more of the club's teams (the link is
-// missing for some players in some matches). Teammates' profiles list the club's teams they play
-// in, which are usually the neighbouring age groups too: those are searched by the player's name.
-async function siblingTeams(maxProfiles = 3) {
-  try {
-    const team = await teamOnce(ctx.league, ctx.team);
-    const profiles = new Map();
-    for (const m of playedMatches(team).reverse().slice(0, 3)) {
-      for (const p of (await matchPlayers(m, ctx.team)) ?? []) if (p.pid && p.club) profiles.set(p.pid, p.club);
-      if (profiles.size >= maxProfiles) break;
-    }
-    const found = await Promise.allSettled([...profiles].slice(0, maxProfiles).map(([pid, club]) => loadPlayer(club, pid)));
-    return found.flatMap((r) => (r.status === 'fulfilled' ? r.value.teams : []));
-  } catch {
-    return [];
-  }
-}
 
 async function start() {
   els.name.textContent = ctx.name || 'Spelare';
@@ -208,13 +193,23 @@ async function start() {
     els.back.textContent = '← Mina lag';
   }
   if (!ctx.name && !ctx.pid) return setMessage('Ingen spelare vald.');
+  // Drawn from the device cache first (completed matches), then again if Profixio has something new.
+  onRefresh(({ changed }) => (changed || !state.total ? run() : render()));
+  await run();
+}
 
-  // Which teams: the profile's (all the player's teams), plus the team the link came from.
-  setMessage('Hämtar spelarens lag…');
+let runId = 0;
+
+async function run() {
+  const id = ++runId;
+  // Which teams: the player's matches are only looked up in Mina lag teams. With a profile, those
+  // of their teams (the profile lists them) that are in Mina lag; without, every Mina lag team, by
+  // name. Plus the team the link came from when it's in Mina lag.
+  if (!state.teams.length) setMessage('Hämtar spelarens lag…');
   let teams = [];
   if (ctx.club && ctx.pid) {
     try {
-      const p = await loadPlayer(ctx.club, ctx.pid);
+      const p = await playerData(ctx.club, ctx.pid);
       if (p.name) els.name.textContent = p.name;
       if (p.name && !ctx.name) ctx.name = p.name;
       els.club.textContent = p.club || '';
@@ -223,36 +218,43 @@ async function start() {
       teams = p.teams;
     } catch { /* fall back to the team the link came from */ }
   }
-  if (ctx.team && ctx.league && !teams.some((t) => t.team === ctx.team && t.league === ctx.league)) {
-    teams.unshift({ league: ctx.league, team: ctx.team });
+  const same = (a, b) => teamKey(a) === teamKey(b);
+  const from = ctx.team && { league: ctx.league, team: ctx.team }; // the team the link came from
+  const mine = favorites.list().map((f) => ({ league: f.league, team: Number(f.team), name: f.name, logo: f.logo }));
+  state.others = teams.filter((t) => !mine.some((f) => same(f, t))).map((t) => ({ ...t, key: teamKey(t) }));
+  teams = ctx.pid
+    ? mine.filter((f) => teams.some((t) => same(t, f)) || (from && same(f, from)))
+    : mine.map((f) => ({ ...f, byName: !(from && same(f, from)) }));
+  if (!teams.length) {
+    Object.assign(state, { teams: [], rows: [], total: 0, done: 0, failed: 0 });
+    render();
+    return setMessage(state.others.length ? '' : 'Spelarens matcher visas för lagen i Mina lag.');
   }
-  if (!ctx.pid && ctx.team && ctx.league) {
-    for (const t of await siblingTeams()) {
-      if (!teams.some((x) => x.team === t.team && x.league === t.league)) teams.push({ ...t, guessed: true });
-    }
-  }
-  if (!teams.length) return setMessage('Hittade inga lag för spelaren.', true);
 
-  const loaded = await Promise.allSettled(teams.map((t) => teamOnce(t.league, t.team)));
+  const loaded = await Promise.allSettled(teams.map((t) => teamData(t.league, t.team)));
+  if (id !== runId) return;
   const played = [];
+  const found = [];
   loaded.forEach((r, i) => {
     if (r.status !== 'fulfilled') return;
     const t = r.value;
     const key = teamKey({ league: t.league, team: t.teamId });
-    state.teams.push({ key, league: t.league, team: t.teamId, name: t.name || teams[i].name, logo: t.logo || teams[i].logo, competition: t.competition, guessed: !!teams[i].guessed });
+    found.push({ key, league: t.league, team: t.teamId, name: t.name || teams[i].name, logo: t.logo || teams[i].logo, competition: t.competition, byName: !!teams[i].byName });
     for (const m of playedMatches(t)) played.push({ match: m, teamKey: key, teamId: t.teamId });
   });
-  if (!state.teams.length) return setMessage('Kunde inte hämta spelarens lag.', true);
+  if (!found.length) return setMessage('Kunde inte hämta spelarens lag.', true);
+  state.teams = found;
   // The team the link came from first, then by competition name.
   state.teams.sort((a, b) => (b.team === ctx.team) - (a.team === ctx.team) || (a.competition || '').localeCompare(b.competition || '', 'sv'));
-  played.sort((a, b) => `${a.match.isoDate} ${a.match.time}`.localeCompare(`${b.match.isoDate} ${b.match.time}`));
+  played.sort((a, b) => byTime(a.match, b.match));
 
-  state.total = played.length;
-  setMessage(played.length ? '' : 'Lagen har inte spelat några matcher än.');
+  Object.assign(state, { total: played.length, done: 0, failed: 0 });
+  setMessage(played.length || refreshing() ? '' : 'Lagen har inte spelat några matcher än.');
   render();
 
   const results = new Array(played.length);
   await eachLimited(played, CONCURRENCY, (x) => matchPlayers(x.match, x.teamId), (i, r) => {
+    if (id !== runId) return;
     if (r instanceof Error) state.failed++;
     else results[i] = r;
     state.done++;
